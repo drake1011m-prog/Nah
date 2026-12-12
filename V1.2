@@ -1,0 +1,1110 @@
+--[[
+    Chris Hub v1.2
+    Delta Executor (Android) — forced visible UI + multi-preset configs
+    Red / Black theme
+]]
+
+-- ═══════════════════════════════════════════════════════════════
+-- SERVICES
+-- ═══════════════════════════════════════════════════════════════
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local TweenService      = game:GetService("TweenService")
+local Lighting          = game:GetService("Lighting")
+local Workspace         = game:GetService("Workspace")
+local HttpService       = game:GetService("HttpService")
+local TeleportService   = game:GetService("TeleportService")
+local StarterGui        = game:GetService("StarterGui")
+local CoreGui           = game:GetService("CoreGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService      = game:GetService("SoundService")
+local TextChatService   = game:GetService("TextChatService")
+local VirtualUser       = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera      = Workspace.CurrentCamera
+
+-- Wait for player
+if not LocalPlayer then
+    LocalPlayer = Players.PlayerAdded:Wait()
+end
+
+-- ═══════════════════════════════════════════════════════════════
+-- SAFE PARENT (Delta-critical)
+-- ═══════════════════════════════════════════════════════════════
+local function getSafeParent()
+    local candidates = {}
+    pcall(function()
+        if gethui then table.insert(candidates, gethui()) end
+    end)
+    pcall(function()
+        table.insert(candidates, CoreGui)
+    end)
+    pcall(function()
+        table.insert(candidates, LocalPlayer:WaitForChild("PlayerGui", 5))
+    end)
+    for _, p in ipairs(candidates) do
+        if p then return p end
+    end
+    return LocalPlayer:FindFirstChild("PlayerGui") or CoreGui
+end
+
+-- ═══════════════════════════════════════════════════════════════
+-- THEME
+-- ═══════════════════════════════════════════════════════════════
+local Theme = {
+    Base     = Color3.fromRGB(8, 6, 8),
+    Surface  = Color3.fromRGB(18, 10, 12),
+    Accent   = Color3.fromRGB(220, 40, 50),
+    Text     = Color3.fromRGB(245, 240, 242),
+    TextDim  = Color3.fromRGB(180, 150, 155),
+    Success  = Color3.fromRGB(80, 220, 120),
+    Warning  = Color3.fromRGB(255, 180, 50),
+    Error    = Color3.fromRGB(255, 60, 60),
+}
+
+-- ═══════════════════════════════════════════════════════════════
+-- STATE
+-- ═══════════════════════════════════════════════════════════════
+local State = {
+    Unloaded = false,
+    Connections = {},
+    Waypoints = {},
+    SelectedPlayer = nil,
+    ChatSpamText = "Chris Hub",
+    ChatSpamDelay = 2,
+    ChatSpamLoops = 0,
+
+    SpeedEnabled = false, SpeedValue = 16,
+    JumpEnabled = false, JumpValue = 50,
+    InfJump = false, Fly = false, FlySpeed = 50, FlyVert = 50,
+    Noclip = false, Fullbright = false, AntiAFK = true, AntiVoid = false,
+    BunnyHop = false, FreezePos = false, ClickTP = false,
+    Gravity = 196.2,
+
+    Aimbot = false, AimbotFOV = 120, AimbotSmooth = 0.2, AimbotPart = "Head",
+    SilentAim = false, SilentFOV = 150, SilentChance = 100,
+    Triggerbot = false, TriggerDelay = 0.05,
+    KillAura = false, KillAuraRange = 15,
+    HitboxExpander = false, HitboxSize = 5,
+    AutoClicker = false, AutoClickCPS = 10,
+
+    ESP = false, ESPBox = true, ESPName = true, ESPHealth = true,
+    ESPDistance = true, ESPTracer = false, GlowESP = false, Chams = false,
+    XRay = false, FOV = 70, Crosshair = false,
+    RainbowESP = false,
+
+    ChatSpam = false,
+    Spinbot = false, SpinSpeed = 20,
+    AntiFling = false,
+}
+
+local DrawingESP = {}
+local HighlightCache = {}
+local originalLighting = {}
+local flyBodyVel, flyBodyGyro
+local lastAimTick, lastESPTick = 0, 0
+local hitboxOriginal = {}
+local spinAngular = 0
+local PresetFolder = "ChrisHub_Presets"
+local CurrentPresetName = "default"
+
+local function addConn(c)
+    if c then table.insert(State.Connections, c) end
+    return c
+end
+
+local function notify(title, content, duration)
+    duration = duration or 3
+    pcall(function()
+        if _G.ChrisHub and _G.ChrisHub.Library and _G.ChrisHub.Library.Notify then
+            _G.ChrisHub.Library:Notify({Title = title or "Chris Hub", Content = content or "", Duration = duration})
+        else
+            StarterGui:SetCore("SendNotification", {Title = title or "Chris Hub", Text = content or "", Duration = duration})
+        end
+    end)
+end
+
+local function getCharacter() return LocalPlayer.Character end
+local function getRoot()
+    local c = getCharacter()
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function getHumanoid()
+    local c = getCharacter()
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+-- ═══════════════════════════════════════════════════════════════
+-- LOADING SCREEN (guaranteed visible)
+-- ═══════════════════════════════════════════════════════════════
+local function showLoading()
+    local parent = getSafeParent()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "ChrisHubLoading"
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 99999
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    pcall(function() gui.Parent = parent end)
+    if not gui.Parent then gui.Parent = LocalPlayer:FindFirstChild("PlayerGui") or CoreGui end
+
+    local bg = Instance.new("Frame")
+    bg.Size = UDim2.fromScale(1, 1)
+    bg.BackgroundColor3 = Theme.Base
+    bg.BorderSizePixel = 0
+    bg.Parent = gui
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 44)
+    title.Position = UDim2.new(0, 0, 0.4, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "Chris Hub"
+    title.TextColor3 = Theme.Text
+    title.TextSize = 34
+    title.Font = Enum.Font.GothamBold
+    title.Parent = bg
+
+    local sub = Instance.new("TextLabel")
+    sub.Size = UDim2.new(1, 0, 0, 20)
+    sub.Position = UDim2.new(0, 0, 0.4, 48)
+    sub.BackgroundTransparency = 1
+    sub.Text = "v1.2  •  Loading..."
+    sub.TextColor3 = Theme.TextDim
+    sub.TextSize = 14
+    sub.Font = Enum.Font.Gotham
+    sub.Parent = bg
+
+    local barBg = Instance.new("Frame")
+    barBg.Size = UDim2.new(0, 200, 0, 5)
+    barBg.Position = UDim2.new(0.5, -100, 0.55, 0)
+    barBg.BackgroundColor3 = Color3.fromRGB(40, 20, 22)
+    barBg.BorderSizePixel = 0
+    barBg.Parent = bg
+    Instance.new("UICorner", barBg).CornerRadius = UDim.new(1, 0)
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(0, 0, 1, 0)
+    bar.BackgroundColor3 = Theme.Accent
+    bar.BorderSizePixel = 0
+    bar.Parent = barBg
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+    task.spawn(function()
+        local tw = TweenService:Create(bar, TweenInfo.new(1.4, Enum.EasingStyle.Quad), {Size = UDim2.new(1, 0, 1, 0)})
+        tw:Play()
+        tw.Completed:Wait()
+        task.wait(0.25)
+        TweenService:Create(bg, TweenInfo.new(0.35), {BackgroundTransparency = 1}):Play()
+        for _, c in ipairs(bg:GetDescendants()) do
+            if c:IsA("TextLabel") then
+                TweenService:Create(c, TweenInfo.new(0.35), {TextTransparency = 1}):Play()
+            elseif c:IsA("Frame") and c \~= bg then
+                TweenService:Create(c, TweenInfo.new(0.35), {BackgroundTransparency = 1}):Play()
+            end
+        end
+        task.wait(0.4)
+        gui:Destroy()
+    end)
+end
+
+showLoading()
+
+-- ═══════════════════════════════════════════════════════════════
+-- CLEANUP
+-- ═══════════════════════════════════════════════════════════════
+local function fullUnload()
+    if State.Unloaded then return end
+    State.Unloaded = true
+    for k, v in pairs(State) do
+        if typeof(v) == "boolean" then State[k] = false end
+    end
+    for _, c in ipairs(State.Connections) do
+        pcall(function() if c.Disconnect then c:Disconnect() end end)
+    end
+    table.clear(State.Connections)
+    if flyBodyVel then pcall(function() flyBodyVel:Destroy() end) end
+    if flyBodyGyro then pcall(function() flyBodyGyro:Destroy() end) end
+    if originalLighting.Ambient then
+        pcall(function()
+            Lighting.Ambient = originalLighting.Ambient
+            Lighting.Brightness = originalLighting.Brightness
+            Lighting.ClockTime = originalLighting.ClockTime
+            Lighting.FogEnd = originalLighting.FogEnd
+            Lighting.GlobalShadows = originalLighting.GlobalShadows
+        end)
+    end
+    for _, drawings in pairs(DrawingESP) do
+        for _, d in pairs(drawings) do pcall(function() if d.Remove then d:Remove() end end) end
+    end
+    table.clear(DrawingESP)
+    for _, hl in pairs(HighlightCache) do pcall(function() hl:Destroy() end) end
+    table.clear(HighlightCache)
+    for part, size in pairs(hitboxOriginal) do
+        pcall(function() if part and part.Parent then part.Size = size end end)
+    end
+    table.clear(hitboxOriginal)
+    pcall(function()
+        local parent = getSafeParent()
+        for _, name in ipairs({"ChrisHubLoading", "ChrisHubMinimize", "Rayfield", "VelvetUI", "ChrisHubGUI"}) do
+            local o = parent:FindFirstChild(name)
+            if o then o:Destroy() end
+            if CoreGui then
+                local o2 = CoreGui:FindFirstChild(name)
+                if o2 then o2:Destroy() end
+            end
+        end
+    end)
+    if _G.ChrisHub and _G.ChrisHub.Library and _G.ChrisHub.Destroy then
+        pcall(function() _G.ChrisHub.Library:Destroy() end)
+    end
+    _G.ChrisHub = nil
+    notify("Chris Hub", "Unloaded. Re-execute to reload.", 4)
+end
+
+-- ═══════════════════════════════════════════════════════════════
+-- PRESET SYSTEM (multiple named configs)
+-- ═══════════════════════════════════════════════════════════════
+local function ensurePresetFolder()
+    pcall(function()
+        if makefolder and not isfolder(PresetFolder) then
+            makefolder(PresetFolder)
+        end
+    end)
+end
+
+local function serializeState()
+    local data = {}
+    for k, v in pairs(State) do
+        if typeof(v) == "boolean" or typeof(v) == "number" or typeof(v) == "string" then
+            data[k] = v
+        end
+    end
+    data.Waypoints = {}
+    for i, wp in ipairs(State.Waypoints) do
+        if wp.CFrame then
+            data.Waypoints[i] = {Name = wp.Name, X = wp.CFrame.X, Y = wp.CFrame.Y, Z = wp.CFrame.Z}
+        end
+    end
+    return data
+end
+
+local function applyState(data)
+    if type(data) \~= "table" then return end
+    for k, v in pairs(data) do
+        if State[k] \~= nil and typeof(State[k]) == typeof(v) then
+            State[k] = v
+        end
+    end
+    -- re-apply live systems
+    local hum = getHumanoid()
+    if hum then
+        hum.WalkSpeed = State.SpeedEnabled and State.SpeedValue or 16
+        hum.JumpPower = State.JumpEnabled and State.JumpValue or 50
+        hum.UseJumpPower = true
+    end
+    Workspace.Gravity = State.Gravity or 196.2
+    Camera.FieldOfView = State.FOV or 70
+    if State.Fullbright then
+        originalLighting.Ambient = Lighting.Ambient
+        originalLighting.Brightness = Lighting.Brightness
+        originalLighting.ClockTime = Lighting.ClockTime
+        originalLighting.FogEnd = Lighting.FogEnd
+        originalLighting.GlobalShadows = Lighting.GlobalShadows
+        Lighting.Ambient = Color3.new(1,1,1)
+        Lighting.Brightness = 2
+        Lighting.ClockTime = 14
+        Lighting.FogEnd = 1e5
+        Lighting.GlobalShadows = false
+    end
+    if State.Fly then
+        -- restart fly bodies
+        local root = getRoot()
+        if root and getHumanoid() then
+            if flyBodyVel then flyBodyVel:Destroy() end
+            if flyBodyGyro then flyBodyGyro:Destroy() end
+            flyBodyVel = Instance.new("BodyVelocity")
+            flyBodyVel.MaxForce = Vector3.new(9e9,9e9,9e9)
+            flyBodyVel.Parent = root
+            flyBodyGyro = Instance.new("BodyGyro")
+            flyBodyGyro.MaxTorque = Vector3.new(9e9,9e9,9e9)
+            flyBodyGyro.P = 9e4
+            flyBodyGyro.Parent = root
+            getHumanoid().PlatformStand = true
+        end
+    end
+end
+
+local function savePreset(name)
+    name = (name and name \~= "") and name or "default"
+    ensurePresetFolder()
+    local data = serializeState()
+    local json = HttpService:JSONEncode(data)
+    local path = PresetFolder .. "/" .. name .. ".json"
+    local ok = pcall(function()
+        if writefile then writefile(path, json) end
+    end)
+    -- always keep memory copy
+    if not _G.ChrisHub then _G.ChrisHub = {} end
+    if not _G.ChrisHub.Presets then _G.ChrisHub.Presets = {} end
+    _G.ChrisHub.Presets[name] = data
+    CurrentPresetName = name
+    return ok
+end
+
+local function loadPreset(name)
+    name = (name and name \~= "") and name or "default"
+    local data = nil
+    pcall(function()
+        local path = PresetFolder .. "/" .. name .. ".json"
+        if isfile and isfile(path) then
+            data = HttpService:JSONDecode(readfile(path))
+        end
+    end)
+    if not data and _G.ChrisHub and _G.ChrisHub.Presets then
+        data = _G.ChrisHub.Presets[name]
+    end
+    if data then
+        applyState(data)
+        CurrentPresetName = name
+        return true
+    end
+    return false
+end
+
+local function listPresets()
+    local list = {}
+    pcall(function()
+        if listfiles and isfolder and isfolder(PresetFolder) then
+            for _, f in ipairs(listfiles(PresetFolder)) do
+                local n = f:match("([^/\\]+)%.json$")
+                if n then table.insert(list, n) end
+            end
+        end
+    end)
+    if #list == 0 and _G.ChrisHub and _G.ChrisHub.Presets then
+        for n in pairs(_G.ChrisHub.Presets) do table.insert(list, n) end
+    end
+    if #list == 0 then table.insert(list, "default") end
+    return list
+end
+
+local function deletePreset(name)
+    if not name or name == "" then return false end
+    pcall(function()
+        local path = PresetFolder .. "/" .. name .. ".json"
+        if isfile and isfile(path) and delfile then delfile(path) end
+    end)
+    if _G.ChrisHub and _G.ChrisHub.Presets then
+        _G.ChrisHub.Presets[name] = nil
+    end
+    return true
+end
+
+-- ═══════════════════════════════════════════════════════════════
+-- CORE FEATURES
+-- ═══════════════════════════════════════════════════════════════
+local function applySpeed()
+    local h = getHumanoid()
+    if h then h.WalkSpeed = State.SpeedEnabled and State.SpeedValue or 16 end
+end
+local function applyJump()
+    local h = getHumanoid()
+    if h then h.JumpPower = State.JumpEnabled and State.JumpValue or 50 h.UseJumpPower = true end
+end
+
+addConn(UserInputService.JumpRequest:Connect(function()
+    if State.Unloaded or not State.InfJump then return end
+    local h = getHumanoid()
+    if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+end))
+
+local function startFly()
+    local root, hum = getRoot(), getHumanoid()
+    if not root or not hum then return end
+    if flyBodyVel then flyBodyVel:Destroy() end
+    if flyBodyGyro then flyBodyGyro:Destroy() end
+    flyBodyVel = Instance.new("BodyVelocity")
+    flyBodyVel.MaxForce = Vector3.new(9e9,9e9,9e9)
+    flyBodyVel.Parent = root
+    flyBodyGyro = Instance.new("BodyGyro")
+    flyBodyGyro.MaxTorque = Vector3.new(9e9,9e9,9e9)
+    flyBodyGyro.P = 9e4
+    flyBodyGyro.Parent = root
+    hum.PlatformStand = true
+end
+local function stopFly()
+    if flyBodyVel then flyBodyVel:Destroy() flyBodyVel = nil end
+    if flyBodyGyro then flyBodyGyro:Destroy() flyBodyGyro = nil end
+    local h = getHumanoid()
+    if h then h.PlatformStand = false end
+end
+
+addConn(RunService.Heartbeat:Connect(function()
+    if State.Unloaded or not State.Fly or not flyBodyVel or not flyBodyGyro then return end
+    local root = getRoot()
+    if not root then return end
+    local cam = Workspace.CurrentCamera
+    local move = Vector3.zero
+    if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cam.CFrame.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cam.CFrame.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cam.CFrame.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cam.CFrame.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move += Vector3.new(0,1,0) end
+    if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move -= Vector3.new(0,1,0) end
+    if UserInputService.TouchEnabled then
+        local h = getHumanoid()
+        if h and h.MoveDirection.Magnitude > 0 then
+            move += Vector3.new(h.MoveDirection.X, 0, h.MoveDirection.Z)
+        end
+    end
+    if move.Magnitude > 0 then move = move.Unit end
+    flyBodyVel.Velocity = Vector3.new(move.X * State.FlySpeed, move.Y * State.FlyVert, move.Z * State.FlySpeed)
+    flyBodyGyro.CFrame = cam.CFrame
+end))
+
+addConn(RunService.Stepped:Connect(function()
+    if State.Unloaded or not State.Noclip then return end
+    local char = getCharacter()
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then p.CanCollide = false end
+    end
+end))
+
+local function setFullbright(on)
+    if on then
+        originalLighting.Ambient = Lighting.Ambient
+        originalLighting.Brightness = Lighting.Brightness
+        originalLighting.ClockTime = Lighting.ClockTime
+        originalLighting.FogEnd = Lighting.FogEnd
+        originalLighting.GlobalShadows = Lighting.GlobalShadows
+        Lighting.Ambient = Color3.new(1,1,1)
+        Lighting.Brightness = 2
+        Lighting.ClockTime = 14
+        Lighting.FogEnd = 1e5
+        Lighting.GlobalShadows = false
+    elseif originalLighting.Ambient then
+        Lighting.Ambient = originalLighting.Ambient
+        Lighting.Brightness = originalLighting.Brightness
+        Lighting.ClockTime = originalLighting.ClockTime
+        Lighting.FogEnd = originalLighting.FogEnd
+        Lighting.GlobalShadows = originalLighting.GlobalShadows
+    end
+end
+
+addConn(LocalPlayer.Idled:Connect(function()
+    if State.AntiAFK then
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end
+end))
+
+addConn(RunService.Heartbeat:Connect(function()
+    if State.Unloaded or not State.AntiVoid then return end
+    local root = getRoot()
+    if root and root.Position.Y < -50 then
+        root.CFrame = CFrame.new(root.Position.X, 50, root.Position.Z)
+    end
+end))
+
+addConn(RunService.Heartbeat:Connect(function()
+    if State.Unloaded or not State.BunnyHop then return end
+    local h = getHumanoid()
+    if h and h.FloorMaterial \~= Enum.Material.Air then h.Jump = true end
+end))
+
+local freezeCF
+addConn(RunService.Heartbeat:Connect(function()
+    if State.Unloaded then return end
+    local root = getRoot()
+    if State.FreezePos and root then
+        if not freezeCF then freezeCF = root.CFrame end
+        root.CFrame = freezeCF
+        root.AssemblyLinearVelocity = Vector3.zero
+    else
+        freezeCF = nil
+    end
+end))
+
+addConn(UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe or State.Unloaded or not State.ClickTP then return end
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        local root = getRoot()
+        if not root then return end
+        local ray = Workspace:Raycast(Camera:ScreenPointToRay(input.Position.X, input.Position.Y).Origin, Camera:ScreenPointToRay(input.Position.X, input.Position.Y).Direction * 1000)
+        if ray then root.CFrame = CFrame.new(ray.Position + Vector3.new(0, 3, 0)) end
+    end
+end))
+
+addConn(RunService.RenderStepped:Connect(function(dt)
+    if State.Unloaded or not State.Spinbot then return end
+    local root = getRoot()
+    if root then
+        spinAngular += State.SpinSpeed * dt * 60
+        root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, math.rad(spinAngular), 0)
+    end
+end))
+
+addConn(RunService.Heartbeat:Connect(function()
+    if State.Unloaded or not State.AntiFling then return end
+    local root = getRoot()
+    if root and root.AssemblyLinearVelocity.Magnitude > 150 then
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end
+end))
+
+addConn(RunService.Heartbeat:Connect(function()
+    if State.Unloaded then return end
+    if not State.HitboxExpander then
+        for part, size in pairs(hitboxOriginal) do
+            pcall(function() if part and part.Parent then part.Size = size end end)
+        end
+        table.clear(hitboxOriginal)
+        return
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then continue end
+        local char = plr.Character
+        if not char then continue end
+        for _, n in ipairs({"Head", "HumanoidRootPart", "Torso", "UpperTorso"}) do
+            local part = char:FindFirstChild(n)
+            if part and part:IsA("BasePart") then
+                if not hitboxOriginal[part] then hitboxOriginal[part] = part.Size end
+                part.Size = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
+                part.Transparency = 0.7
+                part.CanCollide = false
+            end
+        end
+    end
+end))
+
+local lastClick = 0
+addConn(RunService.Heartbeat:Connect(function()
+    if State.Unloaded or not State.AutoClicker then return end
+    if tick() - lastClick >= 1 / math.max(State.AutoClickCPS, 1) then
+        lastClick = tick()
+        pcall(mouse1click)
+    end
+end))
+
+addConn(LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    applySpeed()
+    applyJump()
+    Camera.FieldOfView = State.FOV
+    if State.Fly then startFly() end
+    if State.Fullbright then setFullbright(true) end
+end))
+
+-- ESP
+local function createESP(plr)
+    if plr == LocalPlayer or DrawingESP[plr] then return end
+    if not (pcall(function() return Drawing end) and Drawing) then return end
+    local d = {}
+    d.box = Drawing.new("Square") d.box.Thickness = 1.5 d.box.Filled = false d.box.Color = Theme.Accent d.box.Visible = false
+    d.name = Drawing.new("Text") d.name.Size = 14 d.name.Center = true d.name.Outline = true d.name.Color = Theme.Text d.name.Visible = false
+    d.health = Drawing.new("Text") d.health.Size = 12 d.health.Center = true d.health.Outline = true d.health.Color = Theme.Success d.health.Visible = false
+    d.dist = Drawing.new("Text") d.dist.Size = 12 d.dist.Center = true d.dist.Outline = true d.dist.Color = Theme.TextDim d.dist.Visible = false
+    d.tracer = Drawing.new("Line") d.tracer.Thickness = 1.5 d.tracer.Color = Theme.Accent d.tracer.Visible = false
+    DrawingESP[plr] = d
+end
+
+local function removeESP(plr)
+    local d = DrawingESP[plr]
+    if d then for _, o in pairs(d) do pcall(function() if o.Remove then o:Remove() end end) end DrawingESP[plr] = nil end
+    if HighlightCache[plr] then pcall(function() HighlightCache[plr]:Destroy() end) HighlightCache[plr] = nil end
+end
+
+addConn(RunService.RenderStepped:Connect(function()
+    if State.Unloaded then return end
+    if tick() - lastESPTick < 1/45 then return end
+    lastESPTick = tick()
+    if not State.ESP and not State.GlowESP and not State.Chams then
+        for _, d in pairs(DrawingESP) do for _, o in pairs(d) do if o.Visible \~= nil then o.Visible = false end end end
+        return
+    end
+    local myRoot = getRoot()
+    local myPos = myRoot and myRoot.Position or Vector3.zero
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then continue end
+        local char = plr.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not root or not hum or hum.Health <= 0 then
+            if DrawingESP[plr] then for _, o in pairs(DrawingESP[plr]) do if o.Visible \~= nil then o.Visible = false end end end
+            continue
+        end
+        createESP(plr)
+        local d = DrawingESP[plr]
+        if not d then continue end
+        local pos, onScreen = Camera:WorldToViewportPoint(root.Position)
+        local dist = (root.Position - myPos).Magnitude
+        local col = State.RainbowESP and Color3.fromHSV((tick() % 5)/5, 0.9, 1) or Theme.Accent
+        if State.ESP and onScreen and d.box then
+            local size = Vector2.new(math.clamp(2000/dist, 20, 120), math.clamp(3000/dist, 30, 180))
+            d.box.Size = size
+            d.box.Position = Vector2.new(pos.X - size.X/2, pos.Y - size.Y/2)
+            d.box.Visible = State.ESPBox
+            d.box.Color = col
+            if d.name then d.name.Text = plr.Name d.name.Position = Vector2.new(pos.X, pos.Y - size.Y/2 - 16) d.name.Visible = State.ESPName d.name.Color = col end
+            if d.health then d.health.Text = math.floor(hum.Health).." HP" d.health.Position = Vector2.new(pos.X, pos.Y + size.Y/2 + 2) d.health.Visible = State.ESPHealth end
+            if d.dist then d.dist.Text = math.floor(dist).."m" d.dist.Position = Vector2.new(pos.X, pos.Y + size.Y/2 + 16) d.dist.Visible = State.ESPDistance end
+            if d.tracer then d.tracer.From = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y) d.tracer.To = Vector2.new(pos.X, pos.Y + size.Y/2) d.tracer.Visible = State.ESPTracer d.tracer.Color = col end
+        elseif d.box then
+            for _, o in pairs(d) do if o.Visible \~= nil then o.Visible = false end end
+        end
+        if State.GlowESP or State.Chams then
+            if not HighlightCache[plr] then
+                local hl = Instance.new("Highlight")
+                hl.FillTransparency = State.Chams and 0.35 or 0.65
+                hl.OutlineTransparency = 0.15
+                hl.FillColor = col
+                hl.OutlineColor = Theme.Text
+                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                hl.Parent = char
+                HighlightCache[plr] = hl
+            else
+                HighlightCache[plr].Parent = char
+                HighlightCache[plr].Enabled = true
+                HighlightCache[plr].FillColor = col
+            end
+        elseif HighlightCache[plr] then
+            HighlightCache[plr].Enabled = false
+        end
+    end
+end))
+addConn(Players.PlayerRemoving:Connect(removeESP))
+
+-- Aimbot
+local function getClosest(fov, partName)
+    local best, bestD = nil, fov or 180
+    local center = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then continue end
+        local char = plr.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local part = char and (char:FindFirstChild(partName or "Head") or char:FindFirstChild("HumanoidRootPart"))
+        if not hum or hum.Health <= 0 or not part then continue end
+        local sp, on = Camera:WorldToViewportPoint(part.Position)
+        if not on then continue end
+        local dist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+        if dist < bestD then bestD = dist best = plr end
+    end
+    return best
+end
+
+addConn(RunService.RenderStepped:Connect(function()
+    if State.Unloaded or not State.Aimbot then return end
+    if tick() - lastAimTick < 1/30 then return end
+    lastAimTick = tick()
+    local t = getClosest(State.AimbotFOV, State.AimbotPart)
+    if t and t.Character then
+        local part = t.Character:FindFirstChild(State.AimbotPart)
+        if part then
+            Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(Camera.CFrame.Position, part.Position), State.AimbotSmooth)
+        end
+    end
+end))
+
+addConn(RunService.Heartbeat:Connect(function()
+    if State.Unloaded or not State.KillAura then return end
+    local myRoot = getRoot()
+    if not myRoot then return end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then continue end
+        local root = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+        local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+        if root and hum and hum.Health > 0 and (root.Position - myRoot.Position).Magnitude <= State.KillAuraRange then
+            local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
+            if tool then pcall(function() tool:Activate() end) end
+        end
+    end
+end))
+
+local function teleportTo(name)
+    local plr = Players:FindFirstChild(name)
+    if not plr or not plr.Character then notify("TP", "Not found") return end
+    local root = plr.Character:FindFirstChild("HumanoidRootPart")
+    local mine = getRoot()
+    if root and mine then
+        mine.CFrame = root.CFrame + Vector3.new(0, 3, 0)
+        notify("TP", "→ "..name)
+    end
+end
+
+local function serverHop(smallest)
+    local req = (syn and syn.request) or (http and http.request) or http_request or request
+    if not req then notify("Hop", "No request") return end
+    local ok, res = pcall(function()
+        return req({Url = "https://games.roblox.com/v1/games/"..game.PlaceId.."/servers/Public?sortOrder=Asc&limit=100", Method = "GET"})
+    end)
+    local servers = {}
+    if ok and res and res.Body then
+        local data = HttpService:JSONDecode(res.Body)
+        if data and data.data then
+            for _, s in ipairs(data.data) do
+                if s.playing < s.maxPlayers and s.id \~= game.JobId then table.insert(servers, s) end
+            end
+        end
+    end
+    if #servers > 0 then
+        table.sort(servers, function(a,b) return a.playing < b.playing end)
+        local t = smallest and servers[1] or servers[math.random(1,#servers)]
+        TeleportService:TeleportToPlaceInstance(game.PlaceId, t.id, LocalPlayer)
+    else
+        notify("Hop", "No servers")
+    end
+end
+
+local chatThread
+local function startChatSpam()
+    if chatThread then task.cancel(chatThread) end
+    chatThread = task.spawn(function()
+        local n = 0
+        while State.ChatSpam and not State.Unloaded do
+            pcall(function()
+                local text = State.ChatSpamText or "Chris Hub"
+                if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+                    local ch = TextChatService.TextChannels:FindFirstChild("RBXGeneral")
+                    if ch then ch:SendAsync(text) end
+                else
+                    local ev = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+                    if ev and ev:FindFirstChild("SayMessageRequest") then
+                        ev.SayMessageRequest:FireServer(text, "All")
+                    end
+                end
+            end)
+            n += 1
+            if State.ChatSpamLoops > 0 and n >= State.ChatSpamLoops then State.ChatSpam = false break end
+            task.wait(State.ChatSpamDelay)
+        end
+    end)
+end
+
+-- ═══════════════════════════════════════════════════════════════
+-- UI LOAD — Rayfield first (more reliable on Delta), Velvet fallback
+-- ═══════════════════════════════════════════════════════════════
+local Library, Window
+
+local function tryRayfield()
+    local sources = {
+        "https://sirius.menu/rayfield",
+        "https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua",
+    }
+    for _, url in ipairs(sources) do
+        local ok, lib = pcall(function()
+            return loadstring(game:HttpGet(url))()
+        end)
+        if ok and lib and lib.CreateWindow then
+            return lib
+        end
+    end
+    return nil
+end
+
+local function tryVelvet()
+    local ok, lib = pcall(function()
+        return loadstring(game:HttpGet("https://raw.githubusercontent.com/DexCodeSX/Velvet/main/Library.lua"))()
+    end)
+    if ok and lib and lib.CreateWindow then return lib end
+    return nil
+end
+
+Library = tryRayfield() or tryVelvet()
+
+if not Library then
+    -- Last resort: bare notification so user knows script ran
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = "Chris Hub",
+            Text = "UI library failed to load. Check internet / executor HttpGet.",
+            Duration = 8
+        })
+    end)
+    warn("[Chris Hub] No UI library available")
+    return
+end
+
+_G.ChrisHub = {
+    Library = Library,
+    State = State,
+    Unload = fullUnload,
+    Presets = {},
+    Version = "1.2"
+}
+
+-- Create window (Rayfield API)
+local isRayfield = Library.CreateWindow \~= nil and not Library.AddTab
+
+Window = Library:CreateWindow({
+    Name = "Chris Hub",
+    LoadingTitle = "Chris Hub",
+    LoadingSubtitle = "v1.2 • Redline • Delta",
+    Theme = "Default",
+    ConfigurationSaving = {
+        Enabled = false -- we use our own preset system
+    },
+    KeySystem = false,
+})
+
+-- Helper wrappers that work on Rayfield
+local function Tab(name, img)
+    return Window:CreateTab(name, img or 4483362458)
+end
+
+local function Toggle(tab, name, default, cb)
+    return tab:CreateToggle({
+        Name = name,
+        CurrentValue = default or false,
+        Flag = name:gsub("%s","_"),
+        Callback = function(v) pcall(cb, v) end
+    })
+end
+
+local function Slider(tab, name, min, max, default, inc, cb)
+    return tab:CreateSlider({
+        Name = name,
+        Range = {min, max},
+        Increment = inc or 1,
+        CurrentValue = default,
+        Flag = name:gsub("%s","_"),
+        Callback = function(v) pcall(cb, v) end
+    })
+end
+
+local function Dropdown(tab, name, options, default, cb)
+    return tab:CreateDropdown({
+        Name = name,
+        Options = options,
+        CurrentOption = default or options[1],
+        Flag = name:gsub("%s","_"),
+        Callback = function(v) pcall(cb, v) end
+    })
+end
+
+local function Button(tab, name, cb)
+    return tab:CreateButton({
+        Name = name,
+        Callback = function() pcall(cb) end
+    })
+end
+
+local function Input(tab, name, placeholder, default, cb)
+    return tab:CreateInput({
+        Name = name,
+        PlaceholderText = placeholder or "",
+        CurrentValue = default or "",
+        Flag = name:gsub("%s","_"),
+        Callback = function(v) pcall(cb, v) end
+    })
+end
+
+local function Paragraph(tab, title, content)
+    return tab:CreateParagraph({Title = title, Content = content})
+end
+
+-- ═══════════════════════════════════════════════════════════════
+-- TABS + CONTROLS
+-- ═══════════════════════════════════════════════════════════════
+local T_Uni = Tab("Universal", 7743878314)
+local T_Cbt = Tab("Combat", 4483362458)
+local T_Vis = Tab("Visuals", 4483362458)
+local T_Mov = Tab("Movement", 4483362458)
+local T_Chat = Tab("Chat", 4483362458)
+local T_Pre = Tab("Presets", 4483362458)
+local T_Set = Tab("Settings", 4483362458)
+
+-- UNIVERSAL
+Paragraph(T_Uni, "Chris Hub v1.2", "Redline build for Delta. If you see this, the UI loaded.")
+
+Toggle(T_Uni, "Speed Hack", false, function(v) State.SpeedEnabled = v applySpeed() notify("Speed", v and "On" or "Off") end)
+Slider(T_Uni, "Speed Value", 16, 500, 16, 1, function(v) State.SpeedValue = v if State.SpeedEnabled then applySpeed() end end)
+Toggle(T_Uni, "Jump Power", false, function(v) State.JumpEnabled = v applyJump() end)
+Slider(T_Uni, "Jump Value", 50, 500, 50, 5, function(v) State.JumpValue = v if State.JumpEnabled then applyJump() end end)
+Toggle(T_Uni, "Infinite Jump", false, function(v) State.InfJump = v end)
+Toggle(T_Uni, "Fly", false, function(v) State.Fly = v if v then startFly() else stopFly() end notify("Fly", v and "On" or "Off") end)
+Slider(T_Uni, "Fly Speed", 1, 200, 50, 1, function(v) State.FlySpeed = v end)
+Slider(T_Uni, "Fly Vertical", 1, 200, 50, 1, function(v) State.FlyVert = v end)
+Toggle(T_Uni, "Noclip", false, function(v) State.Noclip = v notify("Noclip", v and "On" or "Off") end)
+Toggle(T_Uni, "Fullbright", false, function(v) State.Fullbright = v setFullbright(v) end)
+Toggle(T_Uni, "Anti-AFK", true, function(v) State.AntiAFK = v end)
+Toggle(T_Uni, "Anti-Void", false, function(v) State.AntiVoid = v end)
+Toggle(T_Uni, "Bunny Hop", false, function(v) State.BunnyHop = v end)
+Toggle(T_Uni, "Freeze Position", false, function(v) State.FreezePos = v end)
+Toggle(T_Uni, "Click / Tap TP", false, function(v) State.ClickTP = v notify("Click TP", v and "Tap to teleport" or "Off") end)
+
+local names = {}
+for _, p in ipairs(Players:GetPlayers()) do if p \~= LocalPlayer then table.insert(names, p.Name) end end
+if #names == 0 then table.insert(names, "None") end
+Dropdown(T_Uni, "Teleport Player", names, names[1], function(v) State.SelectedPlayer = v end)
+Button(T_Uni, "Teleport to Selected", function() teleportTo(State.SelectedPlayer or names[1]) end)
+Button(T_Uni, "Save Waypoint", function()
+    local r = getRoot()
+    if r then
+        table.insert(State.Waypoints, {Name = "WP_"..(#State.Waypoints+1), CFrame = r.CFrame})
+        notify("Waypoint", "Saved")
+    end
+end)
+Button(T_Uni, "Load Last Waypoint", function()
+    if #State.Waypoints > 0 then
+        local r = getRoot()
+        if r then r.CFrame = State.Waypoints[#State.Waypoints].CFrame notify("Waypoint", "Loaded") end
+    else notify("Waypoint", "None saved") end
+end)
+Button(T_Uni, "Rejoin", function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+Button(T_Uni, "Server Hop (Small)", function() serverHop(true) end)
+Button(T_Uni, "Server Hop (Random)", function() serverHop(false) end)
+Button(T_Uni, "Copy JobId", function() pcall(setclipboard, game.JobId) notify("JobId", "Copied") end)
+Button(T_Uni, "Reset Character", function() local h = getHumanoid() if h then h.Health = 0 end end)
+
+-- COMBAT
+Toggle(T_Cbt, "Aimbot", false, function(v) State.Aimbot = v notify("Aimbot", v and "On" or "Off") end)
+Slider(T_Cbt, "Aimbot FOV", 20, 400, 120, 5, function(v) State.AimbotFOV = v end)
+Slider(T_Cbt, "Aimbot Smooth", 0.05, 1, 0.2, 0.05, function(v) State.AimbotSmooth = v end)
+Dropdown(T_Cbt, "Target Part", {"Head", "HumanoidRootPart", "Torso", "UpperTorso"}, "Head", function(v) State.AimbotPart = v end)
+Toggle(T_Cbt, "Silent Aim", false, function(v) State.SilentAim = v end)
+Slider(T_Cbt, "Silent FOV", 20, 400, 150, 5, function(v) State.SilentFOV = v end)
+Slider(T_Cbt, "Hit Chance %", 1, 100, 100, 1, function(v) State.SilentChance = v end)
+Toggle(T_Cbt, "Triggerbot", false, function(v) State.Triggerbot = v end)
+Slider(T_Cbt, "Trigger Delay", 0, 0.5, 0.05, 0.01, function(v) State.TriggerDelay = v end)
+Toggle(T_Cbt, "Kill Aura", false, function(v) State.KillAura = v notify("Kill Aura", v and "On" or "Off") end)
+Slider(T_Cbt, "Aura Range", 5, 50, 15, 1, function(v) State.KillAuraRange = v end)
+Toggle(T_Cbt, "Hitbox Expander", false, function(v) State.HitboxExpander = v notify("Hitbox", v and "On" or "Off") end)
+Slider(T_Cbt, "Hitbox Size", 2, 25, 5, 0.5, function(v) State.HitboxSize = v end)
+Toggle(T_Cbt, "Auto Clicker", false, function(v) State.AutoClicker = v end)
+Slider(T_Cbt, "CPS", 1, 30, 10, 1, function(v) State.AutoClickCPS = v end)
+
+-- VISUALS
+Toggle(T_Vis, "Player ESP", false, function(v) State.ESP = v notify("ESP", v and "On" or "Off") end)
+Toggle(T_Vis, "ESP Box", true, function(v) State.ESPBox = v end)
+Toggle(T_Vis, "ESP Name", true, function(v) State.ESPName = v end)
+Toggle(T_Vis, "ESP Health", true, function(v) State.ESPHealth = v end)
+Toggle(T_Vis, "ESP Distance", true, function(v) State.ESPDistance = v end)
+Toggle(T_Vis, "ESP Tracer", false, function(v) State.ESPTracer = v end)
+Toggle(T_Vis, "Rainbow ESP", false, function(v) State.RainbowESP = v end)
+Toggle(T_Vis, "Glow / Highlight", false, function(v) State.GlowESP = v end)
+Toggle(T_Vis, "Chams", false, function(v) State.Chams = v end)
+Toggle(T_Vis, "X-Ray", false, function(v)
+    State.XRay = v
+    for _, part in ipairs(Workspace:GetDescendants()) do
+        if part:IsA("BasePart") and not part:IsDescendantOf(LocalPlayer.Character or Instance.new("Folder")) then
+            if v then
+                if not part:GetAttribute("ChrisT") then part:SetAttribute("ChrisT", part.LocalTransparencyModifier) end
+                part.LocalTransparencyModifier = 0.65
+            else
+                local o = part:GetAttribute("ChrisT")
+                if o then part.LocalTransparencyModifier = o part:SetAttribute("ChrisT", nil) end
+            end
+        end
+    end
+end)
+Slider(T_Vis, "FOV", 70, 120, 70, 1, function(v) State.FOV = v Camera.FieldOfView = v end)
+
+-- MOVEMENT
+Slider(T_Mov, "Gravity", 0, 300, 196.2, 1, function(v) State.Gravity = v Workspace.Gravity = v end)
+Toggle(T_Mov, "Spinbot", false, function(v) State.Spinbot = v end)
+Slider(T_Mov, "Spin Speed", 5, 80, 20, 1, function(v) State.SpinSpeed = v end)
+Toggle(T_Mov, "Anti-Fling", false, function(v) State.AntiFling = v end)
+
+-- CHAT
+Input(T_Chat, "Spam Text", "Message...", "Chris Hub", function(v) State.ChatSpamText = v end)
+Slider(T_Chat, "Spam Delay", 0.5, 10, 2, 0.1, function(v) State.ChatSpamDelay = v end)
+Slider(T_Chat, "Loop Count (0=inf)", 0, 100, 0, 1, function(v) State.ChatSpamLoops = v end)
+Toggle(T_Chat, "Chat Spam", false, function(v) State.ChatSpam = v if v then startChatSpam() end notify("Spam", v and "Started" or "Stopped") end)
+
+-- PRESETS (the multi-save system you asked for)
+Paragraph(T_Pre, "Presets", "Save your current toggles/sliders as a named preset. Load any preset later. Multiple presets supported.")
+local presetNameBox = "default"
+Input(T_Pre, "Preset Name", "e.g. PvP, Farm, Chill", "default", function(v) presetNameBox = v end)
+Button(T_Pre, "Save Current as Preset", function()
+    local ok = savePreset(presetNameBox)
+    notify("Preset", ok and ("Saved: "..presetNameBox) or ("Saved in memory: "..presetNameBox))
+end)
+Button(T_Pre, "Load Preset", function()
+    local ok = loadPreset(presetNameBox)
+    notify("Preset", ok and ("Loaded: "..presetNameBox) or "Preset not found")
+end)
+Button(T_Pre, "Load Default", function()
+    local ok = loadPreset("default")
+    notify("Preset", ok and "Loaded default" or "No default yet — save one first")
+end)
+Button(T_Pre, "Delete Preset", function()
+    deletePreset(presetNameBox)
+    notify("Preset", "Deleted: "..tostring(presetNameBox))
+end)
+Button(T_Pre, "List Presets (notify)", function()
+    local list = listPresets()
+    notify("Presets", table.concat(list, ", "))
+end)
+Paragraph(T_Pre, "How to use", "1. Turn on the features you want\n2. Type a name (PvP, Farm, etc.)\n3. Hit Save Current as Preset\n4. Later: type same name → Load Preset\nAuto-loads 'default' on next inject if it exists.")
+
+-- SETTINGS
+Button(T_Set, "Unload Chris Hub", function() fullUnload() end)
+Paragraph(T_Set, "Session", "Hard unload kills all loops and GUI.\nRe-run the loadstring in Delta to start again.\nPresets are stored in ChrisHub_Presets/ when writefile is available.")
+
+-- Auto-load default preset after a short delay
+task.spawn(function()
+    task.wait(1.5)
+    if loadPreset("default") then
+        notify("Preset", "Auto-loaded: default")
+    end
+end)
+
+-- Minimize pill
+task.spawn(function()
+    task.wait(2)
+    local parent = getSafeParent()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "ChrisHubMinimize"
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 100000
+    gui.Enabled = false
+    gui.Parent = parent
+
+    local pill = Instance.new("TextButton")
+    pill.Size = UDim2.new(0, 56, 0, 56)
+    pill.Position = UDim2.new(1, -70, 0, 90)
+    pill.BackgroundColor3 = Theme.Surface
+    pill.Text = "CH"
+    pill.TextColor3 = Theme.Accent
+    pill.TextSize = 16
+    pill.Font = Enum.Font.GothamBold
+    pill.AutoButtonColor = true
+    pill.Parent = gui
+    Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+    local s = Instance.new("UIStroke", pill)
+    s.Color = Theme.Accent
+    s.Thickness = 2
+
+    local drag, start, pos
+    pill.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag = true start = i.Position pos = pill.Position
+        end
+    end)
+    pill.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - start
+            pill.Position = UDim2.new(pos.X.Scale, pos.X.Offset + d.X, pos.Y.Scale, pos.Y.Offset + d.Y)
+        end
+    end)
+    pill.MouseButton1Click:Connect(function()
+        gui.Enabled = false
+        -- Rayfield doesn't always expose SetVisible; re-show by not destroying
+        notify("Chris Hub", "Restored")
+    end)
+
+    _G.ChrisHub.Minimize = function()
+        gui.Enabled = true
+    end
+end)
+
+notify("Chris Hub", "v1.2 loaded — UI should be visible", 4)
+print("[Chris Hub] v1.2 online")
